@@ -5,6 +5,7 @@ import { dayNumber, scoreFor, maxFor, ROUNDS } from "../../public/game.js";
 import { puzzlesFor, isOpen } from "../../lib/puzzles.mjs";
 import { db } from "../../lib/db.mjs";
 import { json, cleanName, validPlayer, readJson, fail } from "../../lib/http.mjs";
+import { rankFor } from "../../lib/rank.mjs";
 
 const BUCKET = 100;
 
@@ -68,13 +69,10 @@ export default async (req, context) => {
 
     // Return the stored game (if they already played, this is their first result, not the new one).
     const [row] = await sql`SELECT name, country, rounds, km, score FROM games WHERE day = ${day} AND player = ${b.player}`;
-    const [{ above }] = await sql`SELECT COALESCE(SUM(players), 0)::int AS above FROM g_hist
-                                  WHERE day = ${day} AND bucket > ${Math.floor(row.score / BUCKET)}`;
-    const [tot] = await sql`SELECT players FROM g_totals WHERE day = ${day}`;
-    const players = tot?.players || 1;
-    const beat = players > 1 ? Math.round(((players - 1 - above) / (players - 1)) * 100) : 100;
+    const { rank, players } = await rankFor(sql, day, row.score);
+    const beat = players > 1 ? Math.round(((players - rank) / (players - 1)) * 100) : 100;
 
-    return json({ ...row, day, players, beat: Math.max(0, Math.min(100, beat)), duplicate: !isNew });
+    return json({ ...row, day, players, rank, beat: Math.max(0, Math.min(100, beat)), duplicate: !isNew });
   } catch (e) { return fail(e); }
 };
 
