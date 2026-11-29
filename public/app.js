@@ -663,7 +663,8 @@ async function finishGame() {
   if (res && Array.isArray(res.rounds)) {
     // Trust the server's numbers (and its copy, if this device already played today).
     res.rounds.forEach((x, i) => { state.rounds[i].done = { glat: x[0], glon: x[1], clues: x[2], km: Number(x[3]), score: x[4], secs: x[5] }; });
-    state.final = { score: res.score, km: Number(res.km), beat: res.beat, players: res.players };
+    state.final = { score: res.score, km: Number(res.km), beat: res.beat, players: res.players, rank: res.rank };
+    rankChecked = true;
   } else {
     const score = runningTotal();
     state.final = { score, km: doneRounds().reduce((s, r) => s + r.done.km, 0), beat: null, players: lastStats?.players || 1, local: true };
@@ -921,7 +922,7 @@ function finalHTML() {
         <div class="eyebrow">Somewhere No. ${DAY} · ${THEME.name}</div>
         <h2><span data-count="${f.score}">${fmt(f.score)}</span> <span class="of">/ ${fmt(TOTAL)}</span></h2>
       </div>
-      ${f.beat != null ? `<div class="km"><b>${f.beat}%</b><span>of players beaten</span></div>` : `<div class="km"><b>${fmtKm(f.km)}</b><span>off in total</span></div>`}
+      ${rankBoxHTML(f)}
     </div>
     <div class="scorebar"><div class="fill" id="r-bar" data-w="${(f.score / TOTAL * 100).toFixed(1)}"></div></div>
     ${DEV && !params.has("streak") ? "" : streakHTML()}
@@ -941,6 +942,42 @@ function finalHTML() {
         <button class="ghost" id="name-save" data-umami-event="Rename">Save</button>
       </div>
     </div>`;
+}
+
+/* ---------- your place today: "Top 4% today" on the result, the share text and the card ---------- */
+// rank 1 = best score of the day (ties share a rank). Old saved games only have `beat`.
+function rankInfo(f) {
+  if (!f || f.local) return null;
+  if (f.rank == null || !f.players) return f.beat != null ? { big: `${f.beat}%`, small: "of players beaten", share: `beat ${f.beat}%`, card: `Beat ${f.beat}% of players` } : null;
+  if (f.players < 2) return { big: "1st", small: "to finish today", share: "first to finish today", card: "First scout to finish today" };
+  if (f.rank === 1) return { big: "#1", small: `of ${fmt(f.players)} players today`, share: `#1 of ${fmt(f.players)} today`, card: `#1 of ${fmt(f.players)} players today` };
+  const top = Math.max(1, Math.ceil(f.rank / f.players * 100));
+  if (top <= 50) return { big: `Top ${top}%`, small: "of players today", share: `Top ${top}% today`, card: `Top ${top}% of players today` };
+  // Lower half: show the plain place on screen, and leave it off what gets shared.
+  return { big: `#${fmt(f.rank)}`, small: `of ${fmt(f.players)} players today`, share: null, card: null };
+}
+function rankBoxHTML(f) {
+  const r = rankInfo(f);
+  return r ? `<div class="km" id="rank-box"><b>${r.big}</b><span>${r.small}</span></div>`
+           : `<div class="km" id="rank-box"><b>${fmtKm(f.km)}</b><span>off in total</span></div>`;
+}
+// Coming back later: ask the server again, since more people have played since you finished.
+let rankChecked = false;
+async function refreshRank() {
+  const f = state.final;
+  if (rankChecked || !f || f.local || CUSTOM || DEV || preview) return;
+  rankChecked = true;
+  try {
+    const r = await fetch(`/api/rank?day=${DAY}&player=${encodeURIComponent(player)}`);
+    if (!r.ok) return;
+    const x = await r.json();
+    if (state.final !== f || x.day !== DAY) return;
+    f.rank = x.rank; f.players = x.players;
+    f.beat = x.players > 1 ? Math.round((x.players - x.rank) / (x.players - 1) * 100) : 100;
+    save();
+    const box = $("#rank-box");
+    if (box) box.outerHTML = rankBoxHTML(f);
+  } catch {}
 }
 
 function bindSheet() {
@@ -988,6 +1025,7 @@ function render(animate) {
     if (animate && !calm) sheet.querySelectorAll("[data-count]").forEach(countUp);
     bindSheet();
     tick();
+    if (v === "final") refreshRank();
   }
   drawAll();
   if (v !== "guess" && matchMedia("(max-width: 640px)").matches) setClues(false);
@@ -1009,7 +1047,7 @@ function shareText() {
     `Somewhere #${DAY} · ${THEME.emoji} ${THEME.name}`,
     `🌍 ${fmt(f.score)} / ${fmt(TOTAL)}`,
     state.rounds.map((x) => roundSquare(x.done.km)).join(""),
-    `🔎 ${totalClues()} clues${f.beat != null ? ` · beat ${f.beat}%` : ""}${crackedHard() ? " · 💀 cracked the last one" : ""}${s > 1 ? ` · 🔥 ${s}` : ""}`,
+    `🔎 ${totalClues()} clues${rankInfo(f)?.share ? ` · ${rankInfo(f).share}` : ""}${crackedHard() ? " · 💀 cracked the last one" : ""}${s > 1 ? ` · 🔥 ${s}` : ""}`,
     stampsToday().length ? `New stamp: ${stampsToday().map((st) => st.name).join(", ")}` : "",
     siteUrl(),
   ].filter(Boolean).join("\n");
@@ -1058,7 +1096,7 @@ async function makeCard() {
   ctx.fillStyle = MUTED; ctx.font = `500 44px ${SANS}`; ctx.fillText(`out of ${fmt(TOTAL)}`, W / 2, 615);
   const s = streakInfo().count;
   ctx.fillStyle = INK; ctx.font = `600 40px ${SANS}`;
-  ctx.fillText(`${f.beat != null ? `Beat ${f.beat}% of players` : `${fmtKm(f.km)} off in total`}${s > 1 ? `  ·  ${s}-day streak` : ""}`, W / 2, 700);
+  ctx.fillText(`${rankInfo(f)?.card || `${fmtKm(f.km)} off in total`}${s > 1 ? `  ·  ${s}-day streak` : ""}`, W / 2, 700);
 
   // one tile per riddle: colour = how close, number = km off
   const colors = { "🟩": "#4f7d5c", "🟨": "#b89a2e", "🟧": "#c26a2b", "🟥": "#d0402b", "⬛": "#8f8b80" };
